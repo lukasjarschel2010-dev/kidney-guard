@@ -61,7 +61,7 @@ NOISE_BAND_G = 6.0                 # largest resting noise measured: 5.75 g
 BASELINE_TAU_S = 3.0               # how fast the resting value follows a tilt
 LEVEL_STEP_G = 0.3                 # drawn level moves only for a shift this big
 ACCEL_LOG_MIN_G = 1.0              # bottom of the log axis, rest draws here
-ACCEL_LOG_MAX_G = 300.0            # top: 200 g full scale plus resting offsets
+ACCEL_LOG_MAX_G = 600.0            # top: 400 g full scale plus resting offsets
 PEAK_LABEL_MIN_G = 20.0            # label negative peaks at least this far out
 PEAK_REARM_S = 0.02                # an impact ends after this long under it,
                                    #  like IMPACT_REARM_MS in the sketch

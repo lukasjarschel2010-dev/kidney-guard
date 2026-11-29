@@ -4,14 +4,14 @@ Nov 6, 2026
 
 ## 1. Purpose and Scope
 
-The Kidney Guard firmware samples a ±200 g accelerometer at 1 kHz and reads three force-sensitive resistors (FSRs) with every accelerometer sample. It logs impacts and hard squeezes to on-board flash, and can stream every raw sample to a host computer over USB.
+The Kidney Guard firmware samples a ±400 g accelerometer at 1 kHz and reads three force-sensitive resistors (FSRs) with every accelerometer sample. It logs impacts and hard squeezes to on-board flash, and can stream every raw sample to a host computer over USB.
 
 The firmware provides:
 
 - 1 kHz three-axis acceleration from an H3LIS331DL over 400 kHz I2C
 - Impact counting and logging from the accelerometer's latched threshold interrupt (INT1), which also catches impacts in samples that were never read
 - Three FSR readings on the ESP32-S3's 12-bit ADC, taken with each accelerometer sample
-- A CSV event row for each 100 ms window that crosses an impact or squeeze threshold, printed and kept in a ring log on flash
+- CSV event captures on flash, printed and kept in a ring log: a 10 ms row for each window that crosses an impact or squeeze threshold, plus 200 ms before and 1 s after it
 - A binary stream of every sample, optionally decimated, for a host program
 - A USB serial interface for text output, log access and stream control
 
@@ -76,9 +76,9 @@ The pin voltage is V = 3.3 V × R\_FSR ÷ (R\_FSR + 4.7 kΩ). With no pressure t
 
 | FSR | Event log | Squeeze check | Stream |
 | --- | --- | --- | --- |
-| FSR 1 (D8) | Lowest reading of each 100 ms window | Row made at ≤ 2030 counts (`FSR_HEAVY_ADC`, "Heavy Squeeze") | Yes |
-| FSR 2 (D9) | Lowest reading of each 100 ms window | Row made at ≤ 2030 counts (`FSR_HEAVY_ADC`, "Heavy Squeeze") | Yes |
-| FSR 3 (D10) | Lowest reading of each 100 ms window | Row made at ≤ 2030 counts (`FSR_HEAVY_ADC`, "Heavy Squeeze") | Yes |
+| FSR 1 (D8) | Lowest reading of each 10 ms window | Triggers at ≤ 2030 counts (`FSR_HEAVY_ADC`, "Heavy Squeeze") | Yes |
+| FSR 2 (D9) | Lowest reading of each 10 ms window | Triggers at ≤ 2030 counts (`FSR_HEAVY_ADC`, "Heavy Squeeze") | Yes |
+| FSR 3 (D10) | Lowest reading of each 10 ms window | Triggers at ≤ 2030 counts (`FSR_HEAVY_ADC`, "Heavy Squeeze") | Yes |
 
 In the stream, each FSR sends its lowest reading of every decimation group, so a short press survives decimation. 2030 counts is about 1.64 V, an FSR resistance of about 4.6 kΩ.
 
@@ -126,7 +126,7 @@ Then apply the geometric-mean formula above.
 
 ## 4. Accelerometer Wiring and Configuration
 
-The H3LIS331DL runs at ±200 g and 1000 Hz on I2C address 0x19, with Block Data Update on. INT1 is latched high when any axis exceeds 100 g (`IMPACT_THRESHOLD_G`). The sensor checks every sample itself, so INT1 also catches impacts in samples that were never read, for example during a flash write. The latch survives an MCU reset, so `setup()` clears it.
+The H3LIS331DL runs at ±400 g and 1000 Hz on I2C address 0x19, with Block Data Update on. INT1 is latched high when any axis exceeds 50 g (`IMPACT_THRESHOLD_G`). The sensor checks every sample itself, so INT1 also catches impacts in samples that were never read, for example during a flash write. The latch survives an MCU reset, so `setup()` clears it.
 
 **Wiring**
 
@@ -149,17 +149,19 @@ All sampling happens in `loop()` on core 1. The two slow writers, flash and USB,
 Every sample feeds two independent paths:
 
 - **Live stream** (orange): sends the samples to a computer so they can be watched and plotted as they happen. It runs only in stream mode and keeps nothing.
-- **Event recording** (green): always runs, and keeps a lasting record on flash of each 100 ms window with a strong impact or hard squeeze.
+- **Event recording** (green): always runs, and keeps a lasting record on flash of each strong impact or hard squeeze, with 200 ms before and 1 s after it.
 
 ![Firmware data flow: core 1 sampling, core 0 writers](images/firmware-architecture.svg)
 
 **When a row is logged**
 
-A 100 ms window makes one row if any of these is true:
+Every 10 ms window is summarised as one row. A window *triggers* if any of these is true:
 
-- A sample reached 100 g on any axis (`IMPACT_THRESHOLD_G`)
+- A sample reached 50 g on any axis (`IMPACT_THRESHOLD_G`)
 - INT1 fired during the window
 - The lowest reading of any FSR is 2030 counts or below (`FSR_HEAVY_ADC`)
+
+A triggered window is logged together with the windows around it: the 200 ms before it (`PRE_TRIGGER_MS`, kept in a 20-row RAM ring) and the 1 s after it (`POST_TRIGGER_MS`). A new trigger during the 1 s restarts it, so a burst of impacts or a held squeeze is one continuous capture with no gaps or repeated rows. Windows outside a capture are not logged.
 
 **Row format**
 
@@ -171,6 +173,10 @@ A 100 ms window makes one row if any of these is true:
 | `combined_g` | That sample's combined acceleration |
 | `peak_axis_g`, `peak_axis` | The largest single-axis reading, with its sign, and its axis |
 | `fsr_d8_adc`, `fsr_d9_adc`, `fsr_d10_adc` | Lowest reading of each FSR, in raw counts |
-| `missed_peak` | 1 if INT1 fired but no sample read in the window reached 100 g, so the row's peak values are too low |
+| `missed_peak` | 1 if INT1 fired but no sample read in the window reached 50 g, so the row's peak values are too low |
+| `triggered` | 1 if this window crossed a threshold, 0 if it is context before or after one |
+| `samples` | Sensor samples read in the window, about 10 at 1 kHz. Fewer means some were skipped, e.g. during a flash write; 0 means the row's values are all zero, not measured |
+
+All g values are written with 1 decimal, since one count is about 0.2 g at ±400 g.
 
 Rows from older firmware have a different format, so erase the log after updating from one.

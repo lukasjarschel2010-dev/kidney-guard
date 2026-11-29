@@ -16,11 +16,11 @@ const uint8_t ZYXDA_BIT = 0x08;  // STATUS_REG bit 3: new X, Y, Z data ready
 const uint8_t ZYXOR_BIT = 0x80;  // STATUS_REG bit 7: X, Y, Z data overrun
 const uint8_t INT1_SRC_ADDR = 0x31; // reading it clears the latched INT1
 
-const int ACCEL_RANGE_G = 200;      // must match setFullScale()
+const int ACCEL_RANGE_G = 400;      // must match setFullScale()
 
 // A log row is written for a window with an axis at or over this, seen either
 //  in a sample or on INT1.
-const float IMPACT_THRESHOLD_G = 100.0;
+const float IMPACT_THRESHOLD_G = 50.0;
 
 // Accelerometer INT1 is wired to D0. It goes high when |x|, |y| or |z| exceeds
 //  IMPACT_THRESHOLD_G and stays high (latched) until INT1_SRC is read. The
@@ -54,8 +54,8 @@ const char *LOG_DIR = "/log";
 const char *LEGACY_LOG_PATH = "/log.csv";      // single-file log, pre ring buffer
 const char *LOG_HEADER =
   "boot,ms,x_g,y_g,z_g,combined_g,peak_axis_g,peak_axis,"
-  "fsr_d8_adc,fsr_d9_adc,fsr_d10_adc,missed_peak\n";
-const size_t LOG_BUFFER_SIZE = 4096;
+  "fsr_d8_adc,fsr_d9_adc,fsr_d10_adc,missed_peak,triggered,samples\n";
+const size_t LOG_BUFFER_SIZE = 32768;          // ~5 s of rows at 100 rows/s
 const size_t LOG_SEGMENT_SIZE = 65536;         // ~1100 rows, ~4% of the log
 const unsigned long LOG_FLUSH_QUIET_MS = 1000; // flush after 1 s w/o events
 const size_t LOG_FREE_MARGIN = 8192;           // keep 2 flash blocks spare
@@ -79,6 +79,23 @@ uint32_t newestSegment = 1; //  is the order of the rows
 //  write also makes sure the rest of the segment fits on the partition.
 size_t newestSegmentSize = SIZE_MAX;
 uint32_t bootCount = 0; // distinguishes power cycles, since ms restarts at 0
+
+// One window's peaks, kept unformatted until it is logged, so the windows
+//  that never are cost no snprintf. Defined up here, before setup(), since
+//  the Arduino IDE puts its generated prototype for logWindowRow() there.
+struct WindowRow
+{
+  unsigned long ms;      // millis() at the end of the window
+  float x, y, z;         // sample with the largest combined acceleration
+  float combined;
+  float peakAxisG;       // largest single-axis reading, signed
+  char peakAxis;
+  int fsr[FSR_COUNT];    // lowest reading of each FSR
+  bool missedPeak;
+  bool triggered;        // crossed a threshold, else context around one
+  int samples;           // sensor samples read, ~10 at 1 kHz; fewer means
+                         //  some were skipped (flash write, row burst)
+};
 
 // Stream mode (serial command 's', back to text with 't'): every raw
 //  sample goes out as binary packets for Tools/plot_stream.py, which sends
@@ -147,7 +164,7 @@ void setup()
                           //  registers that are user writable.
   // New samples are detected by polling STATUS_REG (ZYXDA). INT1 is only
   //  used to count impacts and log them, see below.
-  xl.setFullScale(LIS331::MED_RANGE); // +/-200g
+  xl.setFullScale(LIS331::HIGH_RANGE); // +/-400g
   xl.setODR(LIS331::DR_1000HZ); // Accelerometer output data rate: 1000 Hz
   enableBlockDataUpdate(); // MUST be called AFTER setFullScale(), which
                           //  clears bit 7 of CTRL_REG4
@@ -164,7 +181,7 @@ void setup()
                           //  intSrcConfig(), which clears this bit.
   xl.setIntDuration(0, 1); // Fire on the first sample over threshold.
   // Threshold register is 7 bits, compared against counts/16. At
-  //  +/-200g one register LSB is 16 * 200/2047 = ~1.56g.
+  //  +/-400g one register LSB is 16 * 400/2047 = ~3.13g.
   const float gPerThsLsb = 16.0 * ACCEL_RANGE_G / 2047;
   int ths = (int)(IMPACT_THRESHOLD_G / gPerThsLsb + 0.5);
   if (ths > 127) ths = 127;
@@ -205,7 +222,7 @@ void setup()
                  "r<N> = stream every Nth sample");
   Serial.print(LOG_HEADER); // header for the live rows
 
-  // Verify accelerometer configuration: expect BDU = 1 and FS = 01 (200g)
+  // Verify accelerometer configuration: expect BDU = 1 and FS = 11 (400g)
   uint8_t ctrlReg4;
   if (readRegister(CTRL_REG4_ADDR, ctrlReg4))
   {
@@ -243,23 +260,60 @@ void setup()
   xTaskCreatePinnedToCore(streamTask, "stream", 4096, NULL, 1, NULL, 0);
 }
 
-const unsigned long PRINT_INTERVAL_MS = 100;    // peak window, max 10 prints/sec
+const unsigned long PRINT_INTERVAL_MS = 10;     // peak window, max 100 prints/sec
 const unsigned long DIAG_INTERVAL_MS = 1000;    // diagnostics, 1 print/sec
 
-// A window's peak is only printed if IMPACT_THRESHOLD_G or this is reached
+// A window triggers if IMPACT_THRESHOLD_G or this is reached
 const int FSR_HEAVY_ADC = 2030;              // "Heavy Squeeze", at or below
+
+// Event capture: a triggered window is logged together with the windows
+//  around it, PRE_TRIGGER_MS before it and POST_TRIGGER_MS after it. A new
+//  trigger during the post window restarts it, so a burst of impacts or a
+//  held squeeze stays one continuous capture. The triggered column tells
+//  the window that crossed a threshold (1) from context around it (0).
+const unsigned long PRE_TRIGGER_MS = 200;
+const unsigned long POST_TRIGGER_MS = 1000;
+const int PRE_TRIGGER_ROWS = PRE_TRIGGER_MS / PRINT_INTERVAL_MS;
+
+// Ring of the latest untriggered windows, oldest first from
+//  preTriggerNext - preTriggerCount. Emptied into the log on a trigger.
+WindowRow preTrigger[PRE_TRIGGER_ROWS];
+int preTriggerNext = 0;
+int preTriggerCount = 0;
+
+// Prints a window's row (in text mode) and adds it to the flash log.
+void logWindowRow(const WindowRow &r)
+{
+  // g values with 1 decimal: one count is ~0.2 g at +/-400 g, so a second
+  //  decimal would only be noise and cost log space
+  char row[160];
+  int len = snprintf(row, sizeof(row),
+    "%lu,%lu,%.1f,%.1f,%.1f,%.1f,%.1f,%c,%d,%d,%d,%d,%d,%d\n",
+    (unsigned long)bootCount, r.ms, r.x, r.y, r.z, r.combined,
+    r.peakAxisG, r.peakAxis, r.fsr[0], r.fsr[1], r.fsr[2],
+    r.missedPeak ? 1 : 0, r.triggered ? 1 : 0, r.samples);
+  len = min(len, (int)sizeof(row) - 1); // snprintf returns untruncated length
+  if (!streamMode)
+  {
+    Serial.print(row);
+  }
+  appendLog(row, len);
+}
 
 void loop()
 {
   static unsigned long printTimer = 0;
   static unsigned long diagTimer = 0;
-  static unsigned long lastEventMs = 0;
+  static unsigned long lastEventMs = 0; // last row logged, for the flush
+  static bool capturing = false;        // inside a post-trigger window
+  static unsigned long lastTriggerMs = 0;
   static float maxGx = 0, maxGy = 0, maxGz = 0;
   static float maxCombined = 0;
   static float maxAxisG = 0;            // largest |x|, |y| or |z| in window
   static float peakAxisG = 0;           // that reading with its sign
   static char peakAxis = 'x';           // axis it was measured on
   static bool int1Fired = false;        // INT1 was high during the window
+  static int windowSamples = 0;         // sensor samples read in the window
   static int minFsrAdc[FSR_COUNT] = {FSR_ADC_MAX, FSR_ADC_MAX, FSR_ADC_MAX};
                                         // lowest reading = hardest press
   static unsigned int pollCount = 0;    // STATUS_REG polls since diagnostics
@@ -319,6 +373,7 @@ void loop()
   if (newSample)
   {
     newDataCount++;
+    windowSamples++;
     uint16_t fsr[FSR_COUNT];
     for (int i = 0; i < FSR_COUNT; i++)
     {
@@ -375,23 +430,55 @@ void loop()
     {
       heavySqueeze = heavySqueeze || minFsrAdc[i] <= FSR_HEAVY_ADC;
     }
-    if (maxAxisG >= IMPACT_THRESHOLD_G || int1Fired || heavySqueeze)
+    WindowRow r;
+    r.ms = printTimer;
+    r.x = maxGx;
+    r.y = maxGy;
+    r.z = maxGz;
+    r.combined = maxCombined;
+    r.peakAxisG = peakAxisG;
+    r.peakAxis = peakAxis;
+    for (int i = 0; i < FSR_COUNT; i++)
     {
-      // INT1 saw an impact but no sample did, so the row's peak is too low
-      bool missedPeak = int1Fired && maxAxisG < IMPACT_THRESHOLD_G;
-      char row[160];
-      int len = snprintf(row, sizeof(row),
-        "%lu,%lu,%.2f,%.2f,%.2f,%.2f,%.2f,%c,%d,%d,%d,%d\n",
-        (unsigned long)bootCount, printTimer, maxGx, maxGy, maxGz,
-        maxCombined, peakAxisG, peakAxis,
-        minFsrAdc[0], minFsrAdc[1], minFsrAdc[2], missedPeak ? 1 : 0);
-      len = min(len, (int)sizeof(row) - 1); // snprintf returns untruncated length
-      if (!streamMode)
+      r.fsr[i] = minFsrAdc[i];
+    }
+    // INT1 saw an impact but no sample did, so the row's peak is too low
+    r.missedPeak = int1Fired && maxAxisG < IMPACT_THRESHOLD_G;
+    r.triggered = maxAxisG >= IMPACT_THRESHOLD_G || int1Fired || heavySqueeze;
+    r.samples = windowSamples;
+    if (capturing && printTimer - lastTriggerMs > POST_TRIGGER_MS)
+    {
+      capturing = false; // post window over
+    }
+    if (r.triggered)
+    {
+      // Log the buffered context first, oldest row first. None is buffered
+      //  while capturing, since those windows were logged already.
+      int start = (preTriggerNext - preTriggerCount + PRE_TRIGGER_ROWS)
+                  % PRE_TRIGGER_ROWS;
+      for (int k = 0; k < preTriggerCount; k++)
       {
-        Serial.print(row);
+        logWindowRow(preTrigger[(start + k) % PRE_TRIGGER_ROWS]);
       }
-      appendLog(row, len);
+      preTriggerCount = 0;
+      logWindowRow(r);
+      capturing = true;
+      lastTriggerMs = printTimer;
       lastEventMs = printTimer;
+    }
+    else if (capturing)
+    {
+      logWindowRow(r);
+      lastEventMs = printTimer;
+    }
+    else
+    {
+      preTrigger[preTriggerNext] = r;
+      preTriggerNext = (preTriggerNext + 1) % PRE_TRIGGER_ROWS;
+      if (preTriggerCount < PRE_TRIGGER_ROWS)
+      {
+        preTriggerCount++;
+      }
     }
     maxGx = maxGy = maxGz = 0;
     maxCombined = 0;
@@ -403,6 +490,7 @@ void loop()
       minFsrAdc[i] = FSR_ADC_MAX;
     }
     int1Fired = false;
+    windowSamples = 0;
   }
 
   if (millis() - diagTimer >= DIAG_INTERVAL_MS)
