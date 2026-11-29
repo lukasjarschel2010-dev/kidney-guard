@@ -33,7 +33,7 @@ The processor is a Seeed Studio XIAO ESP32-S3. It powers both sensors from its 3
 | GPIO input | Accelerometer INT1 on D0 |
 | ADC, 12-bit (0–4095) | FSR 1–3 on D8, D9, D10 |
 | Native USB CDC, 115200 baud | Text output, log dump, binary stream, commands |
-| Flash, LittleFS | Event log on the default "spiffs" partition, about 1.5 MB |
+| Flash, LittleFS | Event log on the "spiffs" partition, about 5.9 MB, set by `Main/kidney_guard/partitions.csv` (needs Tools → Flash Size: 8MB) |
 | NVS (`Preferences`) | Boot counter, namespace `kidney_guard`, key `boot` |
 
 **Pin map**

@@ -39,8 +39,8 @@ const int FSR_COUNT = 3;
 const int FSR_ADC_MAX = 4095; // 12-bit ADC, also the reading at rest
 const int FSR_PINS[FSR_COUNT] = {A8, A9, A10};
 
-// CSV event log on internal flash (LittleFS on the "spiffs" partition of
-//  the default partition scheme, ~1.5 MB). Rows are buffered in RAM and
+// CSV event log on internal flash (LittleFS on the "spiffs" partition,
+//  ~5.9 MB with partitions.csv in this folder). Rows are buffered in RAM and
 //  written once an event is over, or when the buffer is full. The writing
 //  is done by logTask on core 0 while loop() fills a second buffer, since a
 //  flush takes ~0.4 s on a nearly full partition and would stall sampling.
@@ -56,7 +56,7 @@ const char *LOG_HEADER =
   "boot,ms,x_g,y_g,z_g,combined_g,peak_axis_g,peak_axis,"
   "fsr_d8_adc,fsr_d9_adc,fsr_d10_adc,missed_peak,triggered,samples\n";
 const size_t LOG_BUFFER_SIZE = 32768;          // ~5 s of rows at 100 rows/s
-const size_t LOG_SEGMENT_SIZE = 65536;         // ~1100 rows, ~4% of the log
+const size_t LOG_SEGMENT_SIZE = 65536;         // ~1100 rows, ~1% of the log
 const unsigned long LOG_FLUSH_QUIET_MS = 1000; // flush after 1 s w/o events
 const size_t LOG_FREE_MARGIN = 8192;           // keep 2 flash blocks spare
 char logBuffers[2][LOG_BUFFER_SIZE];

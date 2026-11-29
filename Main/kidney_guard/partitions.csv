@@ -1,0 +1,14 @@
+# Flash layout for the XIAO ESP32-S3 (8 MB flash; set Tools > Flash Size
+#  to 8MB). The ESP32 Arduino core uses this file instead of the IDE's
+#  Partition Scheme menu because it sits in the sketch folder.
+# Compared with the default scheme, the second app slot (only needed for
+#  over-the-air updates) is dropped and its space goes to the event log:
+#  spiffs grows from 1.5 MB to ~5.9 MB. nvs keeps its offset and size, so
+#  the boot counter survives the change; the log is reformatted on the
+#  first boot with this layout, so dump it before flashing.
+# The log partition must stay named "spiffs", LittleFS.begin() looks for it.
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x5000
+otadata,  data, ota,     0xe000,   0x2000
+app0,     app,  ota_0,   0x10000,  0x200000
+spiffs,   data, spiffs,  0x210000, 0x5F0000
