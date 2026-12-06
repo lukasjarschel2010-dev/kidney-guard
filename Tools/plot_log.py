@@ -5,7 +5,11 @@ Reads either CSV the project writes, since both have the same columns: the
 board's flash log (one row per 10 ms window, from the 'd' dump) or a
 recording from plot_stream.py -o (one row per sample). Draws two panels
 on one time axis, in seconds from the first row:
-    acceleration x, y, z and combined, in g, with the +/-50 g trigger dotted
+    acceleration x, y, z and combined, in g, with the +/-50 g trigger dotted,
+    drawn flat at rest like plot_stream.py: samples within --noise-band
+    (default 10 g) of an axis's resting value draw as that value, the rest
+    at their true value, and combined is worked out from what is drawn.
+    The CSV itself stays raw; --noise-band 0 draws it unchanged
     the FSRs in raw ADC counts, 0-4095 drawn top to bottom so a harder
     press (a lower count) goes up, with the
     2030-count trigger dotted and approximate force in newtons on the
@@ -26,17 +30,23 @@ harder presses, above it, extrapolate along the curve's last segment. Counts abo
 Usage:
     python3 Tools/plot_log.py Logs/impact.csv               # Logs/impact.png
     python3 Tools/plot_log.py Logs/impact.csv out.png
+    python3 Tools/plot_log.py --noise-band 0 Logs/impact.csv  # raw accel
 
 Requires:  python3 -m pip install -r Tools/requirements.txt
 """
+import argparse
 import csv
 import math
 import os
-import sys
 
+import numpy as np
 import pyqtgraph as pg
 import pyqtgraph.exporters
 from PyQt6 import QtCore
+
+from plot_stream import NOISE_BAND_G, NoiseGate
+
+GATE_CHUNK_ROWS = 10        # rows per NoiseGate.apply(), like a stream packet
 
 IMPACT_THRESHOLD_G = 50     # IMPACT_THRESHOLD_G in the sketch
 FSR_HEAVY_ADC = 2030        # FSR_HEAVY_ADC in the sketch, at or below
@@ -87,18 +97,36 @@ def fsr_count_for(newtons):
 
 
 def main():
-    args = sys.argv[1:]
-    if len(args) not in (1, 2):
-        sys.exit(__doc__)
-    src = args[0]
-    out = args[1] if len(args) == 2 else os.path.splitext(src)[0] + ".png"
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__.split("\n", 2)[2])
+    parser.add_argument("csv", help="flash log dump or plot_stream.py -o CSV")
+    parser.add_argument("png", nargs="?",
+                        help="output (default: the CSV's name, .png)")
+    parser.add_argument("--noise-band", type=float, default=NOISE_BAND_G,
+                        help="draw acceleration within this many g of rest "
+                             f"as flat, 0 draws it raw (default: {NOISE_BAND_G:g})")
+    args = parser.parse_args()
+    if args.noise_band < 0:
+        parser.error("--noise-band can't be negative")
+    src = args.csv
+    out = args.png or os.path.splitext(src)[0] + ".png"
     with open(src) as f:
         rows = list(csv.DictReader(f))
     if not rows:
-        sys.exit(f"{src} has no rows")
+        parser.exit(1, f"{src} has no rows\n")
 
     t0 = float(rows[0]["ms"])
     t = [(float(r["ms"]) - t0) / 1000 for r in rows]
+    xyz = np.array([[float(r[k]) for k in ("x_g", "y_g", "z_g")]
+                    for r in rows])
+    if args.noise_band:
+        rate = (len(t) - 1) / t[-1] if t[-1] > 0 else 1000.0
+        gate = NoiseGate(args.noise_band, rate)
+        xyz = np.concatenate([gate.apply(xyz[i:i + GATE_CHUNK_ROWS])
+                              for i in range(0, len(xyz), GATE_CHUNK_ROWS)])
+    combined = np.linalg.norm(xyz, axis=1)
 
     app = pg.mkQApp()
     pg.setConfigOptions(antialias=True, background="w", foreground="#191919")
@@ -114,10 +142,10 @@ def main():
 
     accel = w.addPlot(row=1, col=0)
     accel.addLegend(offset=(10, 5), colCount=4)
-    for key, color in zip(("x_g", "y_g", "z_g"), COLORS):
-        accel.plot(t, [float(r[key]) for r in rows],
-                   pen=pg.mkPen(color, width=2), name=key[0])
-    accel.plot(t, [float(r["combined_g"]) for r in rows], name="combined",
+    for axis, color in enumerate(COLORS):
+        accel.plot(t, xyz[:, axis], pen=pg.mkPen(color, width=2),
+                   name="xyz"[axis])
+    accel.plot(t, combined, name="combined",
                pen=pg.mkPen("#666666", width=1.5,
                             style=QtCore.Qt.PenStyle.DashLine))
     for v in (IMPACT_THRESHOLD_G, -IMPACT_THRESHOLD_G):
@@ -125,7 +153,8 @@ def main():
             v, angle=0, pen=dotted(),
             label=f"±{IMPACT_THRESHOLD_G} g trigger" if v > 0 else None,
             labelOpts={"position": 0.93, "color": "#666"}))
-    accel.setLabel("left", "acceleration (g)")
+    accel.setLabel("left", "acceleration (g)" + (
+        f", ±{args.noise_band:g} g noise band" if args.noise_band else ""))
     accel.showGrid(y=True, alpha=0.15)
 
     fsr = w.addPlot(row=2, col=0)
