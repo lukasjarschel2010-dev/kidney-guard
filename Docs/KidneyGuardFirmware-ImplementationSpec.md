@@ -4,7 +4,7 @@ Nov 6, 2026
 
 ## 1. Purpose and Scope
 
-The Kidney Guard firmware samples a ±400 g accelerometer at 1 kHz and reads three force-sensitive resistors (FSRs) with every accelerometer sample. It logs impacts and hard squeezes to on-board flash, and can stream every raw sample to a host computer over USB.
+The Kidney Guard firmware samples a ±400 g accelerometer at 1 kHz and reads three force-sensitive resistors (FSRs) about once per millisecond, pairing the latest FSR readings with each accelerometer sample. It logs impacts and hard squeezes to on-board flash, and can stream every raw sample to a host computer over USB.
 
 The firmware provides:
 
@@ -27,8 +27,8 @@ The processor is a Seeed Studio XIAO ESP32-S3. It powers both sensors from its 3
 
 | Resource | Use |
 | --- | --- |
-| Core 1 | Arduino `loop()`: polls the sensors, builds event rows and stream packets |
-| Core 0 | FreeRTOS tasks for flash writes (`logTask`) and USB writes (`streamTask`) |
+| Core 1 | Arduino `loop()`: polls the accelerometer, builds event rows and stream packets |
+| Core 0 | FreeRTOS tasks for FSR reads (`fsrTask`), flash writes (`logTask`) and USB writes (`streamTask`) |
 | I2C (`Wire`), 400 kHz | Accelerometer on D4 (SDA) and D5 (SCL) |
 | GPIO input | Accelerometer INT1 on D0 |
 | ADC, 12-bit (0–4095) | FSR 1–3 on D8, D9, D10 |
@@ -144,7 +144,7 @@ The firmware talks to the host over the ESP32-S3's native USB CDC port at 115200
 
 ## 6. Firmware Architecture
 
-All sampling happens in `loop()` on core 1. The two slow writers, flash and USB, run as FreeRTOS tasks on core 0 and are fed through queues, so a slow write doesn't hold up sampling. The exception is that the ESP32 pauses both cores for each flash erase or program, so a flush can still cost some samples.
+Accelerometer sampling happens in `loop()` on core 1. Each sample takes about 0.7 ms of I2C out of the sensor's ~0.96 ms sample period, so `loop()` has little slack: any extra work in a pass makes the sensor overwrite a sample. The FSRs are therefore read on core 0 by `fsrTask`, once per FreeRTOS tick (1 ms), and `loop()` takes the latest readings with each accelerometer sample. The two slow writers, flash and USB, run as FreeRTOS tasks on core 0 and are fed through queues, so a slow write doesn't hold up sampling. The exception is that the ESP32 pauses both cores for each flash erase or program, so a flush can still cost some samples.
 
 Every sample feeds two independent paths:
 

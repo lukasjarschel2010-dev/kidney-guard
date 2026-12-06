@@ -15,9 +15,28 @@ proportional to force, on a fixed axis that gives most of its height to strong
 presses. Optionally records every sample to CSV. Close the
 Arduino Serial Monitor first, only one program can open the port.
 
+A bare file name for -o is put in the repo's Logs folder, wherever the
+plotter is run from; a path with a folder in it (./impact.csv) is used as
+given.
+
+The CSV has the same columns as the board's flash log (the 'd' dump), so one
+script can read both, but each row is one streamed sample rather than a
+10 ms window:
+    boot         boot count (empty for firmware that doesn't send it)
+    ms           board uptime in ms, to the us, since samples are ~1 ms apart
+    x_g..z_g     the sample, in g
+    combined_g   its |a|
+    peak_axis_g  its largest single-axis reading, signed, and peak_axis that
+                 axis (x, y or z)
+    fsr_*_adc    the FSR readings sent with it, raw counts
+    missed_peak  always empty: the stream doesn't carry INT1, so it is unknown
+    triggered    1 if the sample meets the sketch's trigger: an axis at
+                 IMPACT_THRESHOLD_G or an FSR at or below TRIGGER_FSR_ADC
+    samples      sensor samples it stands for: 1, or N with -r (the peak of N)
+
 Usage:
     python3 Tools/plot_stream.py                  # auto-detect port
-    python3 Tools/plot_stream.py -o impact.csv    # also record to CSV
+    python3 Tools/plot_stream.py -o impact.csv    # also record to Logs/impact.csv
     python3 Tools/plot_stream.py -p /dev/cu.usbmodem1101 -w 5
     python3 Tools/plot_stream.py -r 100           # stream 100 samples/sec
 
@@ -55,13 +74,17 @@ MAX_SAMPLE_RATE_HZ = 1000         # setODR() in the sketch, sizes the buffer
 SYNC0 = 0xA5
 # The byte after SYNC0 names the packet layout, as int16 values per sample:
 #  0x5B  x, y, z                       (older layout, no FSRs)
-#  0x5C  x, y, z, fsr D8, D9, D10      (kidney_guard)
-LAYOUTS = {0x5B: 3, 0x5C: 6}
+#  0x5C  x, y, z, fsr D8, D9, D10      (kidney_guard, before boot was sent)
+#  0x5D  as 0x5C, the header ends with the boot count (kidney_guard)
+HEADER = struct.Struct("<HIHBB")   # seq, micros, fullScale, count, overruns
+HEADER_BOOT = struct.Struct("<HIHBBI")  # the same, then boot
+LAYOUTS = {0x5B: (3, HEADER), 0x5C: (6, HEADER), 0x5D: (6, HEADER_BOOT)}
 NOISE_BAND_G = 10.0                # largest resting noise measured: 8.99 g
 BASELINE_TAU_S = 3.0               # how fast the resting value follows a tilt
 LEVEL_STEP_G = 0.3                 # drawn level moves only for a shift this big
 ACCEL_LOG_MIN_G = 1.0              # bottom of the log axis, rest draws here
-ACCEL_LOG_MAX_G = 600.0            # top: 400 g full scale plus resting offsets
+ACCEL_LOG_MAX_G = 400.0            # top: 400 g full scale (the 2% padding
+                                   #  shows up to ~450 g, for resting offsets)
 PEAK_LABEL_MIN_G = 20.0            # label negative peaks at least this far out
 PEAK_REARM_S = 0.02                # an impact ends after this long under it,
                                    #  like IMPACT_REARM_MS in the sketch
@@ -78,7 +101,15 @@ FSR_NAMES = ("D8", "D9", "D10")
 #  the sketch's own "Heavy Squeeze" threshold is separate.
 FSR_MEDIUM_ADC = 2450
 FSR_HEAVY_ADC = 1160
-HEADER = struct.Struct("<HIHBB")   # seq, micros, fullScale, count, overruns
+LOGS_DIR = os.path.join(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))), "Logs")  # where -o puts a bare file name
+# The sketch's trigger for a log row, for the CSV's triggered column
+IMPACT_THRESHOLD_G = 50.0          # IMPACT_THRESHOLD_G in the sketch
+TRIGGER_FSR_ADC = 2030             # FSR_HEAVY_ADC in the sketch, at or below
+# Columns of the sketch's flash log (LOG_HEADER), which the CSV matches
+CSV_HEADER = ("boot,ms,x_g,y_g,z_g,combined_g,peak_axis_g,peak_axis,"
+              "fsr_d8_adc,fsr_d9_adc,fsr_d10_adc,missed_peak,triggered,"
+              "samples\n")
 MAX_COUNT = 64                   # sanity limit when resyncing
 OFFSET_WINDOW_S = 5.0              # see StreamReader.offsets
 VIEW_DELAY_S = 0.05                # the view trails the board by this much
@@ -96,10 +127,12 @@ def find_port():
 
 
 class PacketParser:
-    """Turns the raw byte stream into (seq, micros, overruns, samples_g, fsr).
+    """Turns the raw byte stream into
+    (seq, micros, overruns, samples_g, fsr, boot).
 
     micros is the board's micros() when the packet's last sample was read.
     fsr is a (count, 3) array of ADC readings, NaN for a layout without them.
+    boot is the board's boot count, None for a layout without it.
 
     Bytes that don't form a packet with a valid checksum are skipped one at
     a time until the next sync, so startup noise or a packet the board cut
@@ -121,32 +154,34 @@ class PacketParser:
             del self.buf[:start]
             if len(self.buf) < 2:
                 return packets  # keep a trailing 0xA5, it may be a sync
-            values = LAYOUTS.get(self.buf[1])
-            if values is None:
+            layout = LAYOUTS.get(self.buf[1])
+            if layout is None:
                 self._skip()
                 continue
-            if len(self.buf) < 2 + HEADER.size:
+            values, header = layout
+            if len(self.buf) < 2 + header.size:
                 return packets
-            seq, micros, full_scale, count, overruns = HEADER.unpack_from(
-                self.buf, 2)
+            seq, micros, full_scale, count, overruns, *rest = (
+                header.unpack_from(self.buf, 2))
+            boot = rest[0] if rest else None
             if not 0 < count <= MAX_COUNT or full_scale == 0:
                 self._skip()
                 continue
-            size = 2 + HEADER.size + count * values * 2 + 1
+            size = 2 + header.size + count * values * 2 + 1
             if len(self.buf) < size:
                 return packets
             if sum(self.buf[2:size - 1]) & 0xFF != self.buf[size - 1]:
                 self._skip()
                 continue
             # bytes() copies, a view would stop buf from being resized
-            counts = np.frombuffer(bytes(self.buf[2 + HEADER.size:size - 1]),
+            counts = np.frombuffer(bytes(self.buf[2 + header.size:size - 1]),
                                    "<i2").reshape(count, values)
             samples_g = counts[:, :3] * (full_scale / 2047.0)
             if values > 3:
                 fsr = counts[:, 3:].astype(float)
             else:
                 fsr = np.full((count, FSR_COUNT), np.nan)
-            packets.append((seq, micros, overruns, samples_g, fsr))
+            packets.append((seq, micros, overruns, samples_g, fsr, boot))
             del self.buf[:size]
 
     def _skip(self):
@@ -160,7 +195,7 @@ class StreamReader(threading.Thread):
     Time comes from the board's micros() rather than arrival time, so USB
     jitter doesn't distort the plot, the real sensor rate is used instead
     of the nominal 1 kHz, and dropped packets leave a gap of the right
-    length. t_s is the board's uptime in seconds.
+    length.
     """
 
     def __init__(self, port, csv_path, decimation):
@@ -169,9 +204,7 @@ class StreamReader(threading.Thread):
         self.decimation = decimation
         self.csv = open(csv_path, "w") if csv_path else None
         if self.csv:
-            self.csv.write("t_s,x_g,y_g,z_g,mag_g,"
-                           + ",".join(f"fsr_{n.lower()}" for n in FSR_NAMES)
-                           + "\n")
+            self.csv.write(CSV_HEADER)
         self.parser = PacketParser()
         self.lock = threading.Lock()
         self.chunks = collections.deque()  # (t, xyz, fsr, gap, reset), GUI
@@ -214,14 +247,14 @@ class StreamReader(threading.Thread):
 
     def _handle(self, packets):
         arrival = time.monotonic()
-        for seq, micros, overruns, xyz, fsr in packets:
+        for seq, micros, overruns, xyz, fsr, boot in packets:
             count = len(xyz)
             gap = reset = False
             if self.last_seq is not None:
                 step = (seq - self.last_seq) & 0xFFFF
                 if step > 0x8000:
                     # seq went backwards: the board restarted, so its time
-                    #  starts over too (CSV t_s jumps back to ~0 here)
+                    #  starts over too (CSV ms jumps back to ~0 here)
                     reset = True
                 elif step != 1:
                     gap = True
@@ -246,16 +279,33 @@ class StreamReader(threading.Thread):
             self.last_end_us = end_us
             t = (end_us - self.period_us * np.arange(count - 1, -1, -1)) / 1e6
             if self.csv:
-                mag = np.linalg.norm(xyz, axis=1)
-                rows = np.column_stack((t, xyz, mag, fsr))
-                np.savetxt(self.csv, rows,
-                           fmt=["%.3f"] + ["%.2f"] * 4 + ["%.0f"] * FSR_COUNT,
-                           delimiter=",")
+                self._write_csv(boot, t, xyz, fsr)
             with self.lock:
                 self.chunks.append((t, xyz, fsr, gap, reset))
                 self.offset = min(o for _, o in self.offsets)
                 self.samples += count
                 self.overruns += overruns
+
+    def _write_csv(self, boot, t, xyz, fsr):
+        """Writes one row per sample, in the flash log's columns."""
+        combined = np.linalg.norm(xyz, axis=1)
+        peak_index = np.argmax(np.abs(xyz), axis=1)  # first on ties, as the
+                                                     #  sketch picks x, y, z
+        peak = xyz[np.arange(len(xyz)), peak_index]
+        triggered = ((np.abs(peak) >= IMPACT_THRESHOLD_G)
+                     | np.any(fsr <= TRIGGER_FSR_ADC, axis=1))  # NaN: False
+        boot_text = "" if boot is None else str(boot)
+        lines = []
+        for i in range(len(xyz)):
+            fsr_text = ",".join("" if np.isnan(v) else f"{v:.0f}"
+                                for v in fsr[i])
+            lines.append(
+                f"{boot_text},{t[i] * 1000:.3f},"
+                f"{_tenths(xyz[i, 0])},{_tenths(xyz[i, 1])},"
+                f"{_tenths(xyz[i, 2])},{_tenths(combined[i])},"
+                f"{_tenths(peak[i])},{AXIS_NAMES[peak_index[i]]},"
+                f"{fsr_text},,{int(triggered[i])},{self.decimation}\n")
+        self.csv.write("".join(lines))
 
     def stop(self):
         """Stops reading and closes the CSV, so no recorded rows are lost."""
@@ -267,6 +317,14 @@ class StreamReader(threading.Thread):
             chunks = list(self.chunks)
             self.chunks.clear()
         return chunks
+
+
+def _tenths(v):
+    """One decimal like the sketch's log, which prints 0.0, never -0.0."""
+    v = round(float(v), 1)
+    if v == 0:
+        v = 0.0  # -0.0 == 0 too
+    return f"{v:.1f}"
 
 
 class NoiseGate:
@@ -500,7 +558,10 @@ def fsr_conductance(adc):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("-p", "--port", help="serial port (default: auto-detect)")
-    parser.add_argument("-o", "--output", help="record every sample to this CSV")
+    parser.add_argument("-o", "--output",
+                        help="record every sample to this CSV, in the flash "
+                             "log's columns; a bare file name goes in the "
+                             "repo's Logs folder")
     parser.add_argument("-w", "--window", type=float, default=10.0,
                         help="seconds of history shown, adjusted so the "
                              "view scrolls a whole number of pixels per "
@@ -524,6 +585,10 @@ def main():
         parser.error("--noise-band can't be negative")
     if args.label_min < 0:
         parser.error("--label-min can't be negative")
+    if args.output and not os.path.dirname(args.output):
+        args.output = os.path.join(LOGS_DIR, args.output)
+    if args.output:
+        print(f"recording to {args.output}")
     # The board streams one of every N samples, so the rate is rounded to
     #  1000/N: -r 300 gives 333 samples/sec
     decimation = round(MAX_SAMPLE_RATE_HZ / args.rate)

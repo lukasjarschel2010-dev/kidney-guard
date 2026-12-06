@@ -38,6 +38,12 @@ const unsigned long IMPACT_REARM_MS = 20;
 const int FSR_COUNT = 3;
 const int FSR_ADC_MAX = 4095; // 12-bit ADC, also the reading at rest
 const int FSR_PINS[FSR_COUNT] = {A8, A9, A10};
+// The FSRs are read by fsrTask on core 0, about once per ms, and loop()
+//  takes the latest readings with each accelerometer sample. Reading them
+//  in loop() took ~0.2 ms of each ~0.96 ms sample, on top of ~0.7 ms of
+//  I2C, which left too little slack: any extra work in a pass made the
+//  sensor overwrite a sample.
+volatile uint16_t fsrLatest[FSR_COUNT] = {FSR_ADC_MAX, FSR_ADC_MAX, FSR_ADC_MAX};
 
 // CSV event log on internal flash (LittleFS on the "spiffs" partition,
 //  ~5.9 MB with partitions.csv in this folder). Rows are buffered in RAM and
@@ -55,7 +61,9 @@ const char *LEGACY_LOG_PATH = "/log.csv";      // single-file log, pre ring buff
 const char *LOG_HEADER =
   "boot,ms,x_g,y_g,z_g,combined_g,peak_axis_g,peak_axis,"
   "fsr_d8_adc,fsr_d9_adc,fsr_d10_adc,missed_peak,triggered,samples\n";
-const size_t LOG_BUFFER_SIZE = 32768;          // ~5 s of rows at 100 rows/s
+const size_t LOG_BUFFER_SIZE = 98304;          // ~17 s of rows at 100 rows/s,
+                                               //  so most captures are
+                                               //  written after they end
 const size_t LOG_SEGMENT_SIZE = 65536;         // ~1100 rows, ~1% of the log
 const unsigned long LOG_FLUSH_QUIET_MS = 1000; // flush after 1 s w/o events
 const size_t LOG_FREE_MARGIN = 8192;           // keep 2 flash blocks spare
@@ -109,22 +117,24 @@ struct WindowRow
 //  see streamSample(). The sensor, impact detection and the log keep
 //  running at the full 1 kHz.
 // Packet layout, little-endian:
-//  0xA5 0x5C        sync, the second byte names the layout
+//  0xA5 0x5D        sync, the second byte names the layout
 //  uint16 seq       increments per packet, so the host can spot drops
 //  uint32 micros    micros() when the packet's last sample was read
 //  uint16 fullScale +/- g range of the counts below
 //  uint8  count     samples in this packet (packetTarget())
 //  uint8  overruns  samples the sensor overwrote before we read them
+//  uint32 boot      boot count, the log's boot column
 //  count times:
 //   int16  x,y,z    raw 12-bit accelerometer counts
 //   uint16 fsr[3]   12-bit ADC readings of D8, D9, D10
 //  uint8  checksum  sum of all bytes after the sync, mod 256
 const uint8_t SYNC0 = 0xA5;
-const uint8_t SYNC1 = 0x5C;
+const uint8_t SYNC1 = 0x5D; // 0x5C was the same without boot
 const int SAMPLES_PER_PACKET = 10; // at full rate: 10 ms per packet,
                                    //  100 packets/sec
 const int SAMPLE_BYTES = 3 * 2 + FSR_COUNT * 2;
-const int PACKET_BYTES = 2 + 2 + 4 + 2 + 1 + 1 + SAMPLES_PER_PACKET * SAMPLE_BYTES + 1;
+const int PACKET_HEADER_BYTES = 2 + 2 + 4 + 2 + 1 + 1 + 4;
+const int PACKET_BYTES = PACKET_HEADER_BYTES + SAMPLES_PER_PACKET * SAMPLE_BYTES + 1;
 const int STREAM_QUEUE_PACKETS = 32;    // ~320 ms of slack at full rate
 const int STREAM_STALL_LIMIT_MS = 50;   // host gone if no byte goes out for this
 struct StreamPacket
@@ -258,6 +268,22 @@ void setup()
   streamQueue = xQueueCreate(STREAM_QUEUE_PACKETS, sizeof(StreamPacket));
   // loop() runs on core 1, so USB writes don't hold it up
   xTaskCreatePinnedToCore(streamTask, "stream", 4096, NULL, 1, NULL, 0);
+  // Above the writers, so a long flash write or USB stall doesn't hold up
+  //  the FSR readings
+  xTaskCreatePinnedToCore(fsrTask, "fsr", 4096, NULL, 2, NULL, 0);
+}
+
+// Core 0: reads the FSRs once per FreeRTOS tick (1 ms) for loop().
+void fsrTask(void *)
+{
+  for (;;)
+  {
+    for (int i = 0; i < FSR_COUNT; i++)
+    {
+      fsrLatest[i] = analogRead(FSR_PINS[i]); // 12-bit ADC (0 to 4095)
+    }
+    vTaskDelay(1);
+  }
 }
 
 const unsigned long PRINT_INTERVAL_MS = 10;     // peak window, max 100 prints/sec
@@ -281,18 +307,76 @@ WindowRow preTrigger[PRE_TRIGGER_ROWS];
 int preTriggerNext = 0;
 int preTriggerCount = 0;
 
+// Write a number into a log row and return the end, so a row is built with
+//  no snprintf: float formatting with it took ~0.6 ms per row, long enough
+//  for the sensor to overwrite a sample on every logged window.
+char *putUint(char *p, uint32_t v)
+{
+  char digits[10];
+  int n = 0;
+  do
+  {
+    digits[n++] = '0' + v % 10;
+    v /= 10;
+  } while (v > 0);
+  while (n > 0)
+  {
+    *p++ = digits[--n];
+  }
+  return p;
+}
+
+// One decimal, rounded, e.g. -12.3
+char *putTenths(char *p, float v)
+{
+  int32_t tenths = lroundf(v * 10.0f);
+  if (tenths < 0)
+  {
+    *p++ = '-';
+    tenths = -tenths;
+  }
+  p = putUint(p, tenths / 10);
+  *p++ = '.';
+  *p++ = '0' + tenths % 10;
+  return p;
+}
+
 // Prints a window's row (in text mode) and adds it to the flash log.
 void logWindowRow(const WindowRow &r)
 {
   // g values with 1 decimal: one count is ~0.2 g at +/-400 g, so a second
   //  decimal would only be noise and cost log space
-  char row[160];
-  int len = snprintf(row, sizeof(row),
-    "%lu,%lu,%.1f,%.1f,%.1f,%.1f,%.1f,%c,%d,%d,%d,%d,%d,%d\n",
-    (unsigned long)bootCount, r.ms, r.x, r.y, r.z, r.combined,
-    r.peakAxisG, r.peakAxis, r.fsr[0], r.fsr[1], r.fsr[2],
-    r.missedPeak ? 1 : 0, r.triggered ? 1 : 0, r.samples);
-  len = min(len, (int)sizeof(row) - 1); // snprintf returns untruncated length
+  char row[96]; // longest possible row is 90 bytes with the terminator
+  char *p = row;
+  p = putUint(p, bootCount);
+  *p++ = ',';
+  p = putUint(p, r.ms);
+  *p++ = ',';
+  p = putTenths(p, r.x);
+  *p++ = ',';
+  p = putTenths(p, r.y);
+  *p++ = ',';
+  p = putTenths(p, r.z);
+  *p++ = ',';
+  p = putTenths(p, r.combined);
+  *p++ = ',';
+  p = putTenths(p, r.peakAxisG);
+  *p++ = ',';
+  *p++ = r.peakAxis;
+  for (int i = 0; i < FSR_COUNT; i++)
+  {
+    *p++ = ',';
+    p = putUint(p, r.fsr[i]);
+  }
+  *p++ = ',';
+  *p++ = r.missedPeak ? '1' : '0';
+  *p++ = ',';
+  *p++ = r.triggered ? '1' : '0';
+  *p++ = ',';
+  p = putUint(p, r.samples);
+  *p++ = '\n';
+  *p = '\0';
+  int len = p - row;
   if (!streamMode)
   {
     Serial.print(row);
@@ -377,7 +461,7 @@ void loop()
     uint16_t fsr[FSR_COUNT];
     for (int i = 0; i < FSR_COUNT; i++)
     {
-      fsr[i] = analogRead(FSR_PINS[i]); // 12-bit ADC (0 to 4095)
+      fsr[i] = fsrLatest[i]; // 12-bit ADC (0 to 4095), see fsrTask()
     }
     if (streamMode)
     {
@@ -640,14 +724,14 @@ int packetTarget()
 void addPacketSample(const int16_t xyz[3], const uint16_t fsr[FSR_COUNT])
 {
   uint32_t sampleMicros = micros();
-  uint8_t *sample = &packet.bytes[12 + packetSamples * SAMPLE_BYTES];
+  uint8_t *sample = &packet.bytes[PACKET_HEADER_BYTES + packetSamples * SAMPLE_BYTES];
   memcpy(sample, xyz, 3 * sizeof(int16_t)); // ESP32 is LE
   memcpy(sample + 3 * sizeof(int16_t), fsr, FSR_COUNT * sizeof(uint16_t));
   if (++packetSamples < packetTarget())
   {
     return;
   }
-  int packetBytes = 12 + packetSamples * SAMPLE_BYTES + 1;
+  int packetBytes = PACKET_HEADER_BYTES + packetSamples * SAMPLE_BYTES + 1;
   packet.bytes[0] = SYNC0;
   packet.bytes[1] = SYNC1;
   packet.bytes[2] = packetSeq & 0xFF;
@@ -657,6 +741,7 @@ void addPacketSample(const int16_t xyz[3], const uint16_t fsr[FSR_COUNT])
   packet.bytes[9] = ACCEL_RANGE_G >> 8;
   packet.bytes[10] = packetSamples;
   packet.bytes[11] = packetOverruns;
+  memcpy(&packet.bytes[12], &bootCount, 4);
   uint8_t sum = 0;
   for (int i = 2; i < packetBytes - 1; i++)
   {
@@ -878,7 +963,10 @@ void writeLog(const char *rows, size_t len)
   }
   if (checkRoom)
   {
-    size_t needed = LOG_SEGMENT_SIZE - newestSegmentSize + LOG_FREE_MARGIN;
+    // A buffer can be larger than a segment, so reserve room for this
+    //  write too if it is larger than the rest of the segment
+    size_t needed = max(LOG_SEGMENT_SIZE - newestSegmentSize, len)
+                    + LOG_FREE_MARGIN;
     while (LittleFS.totalBytes() - LittleFS.usedBytes() < needed
            && oldestSegment < newestSegment)
     {

@@ -1,4 +1,4 @@
-# Tools/plot_stream.py and Tools/build_spec_pdf.py, tested with Python 3.15
+# Tools/plot_stream.py, Tools/plot_log.py and Tools/build_spec_pdf.py, tested with Python 3.15
 #  and these versions.
 #  python3 -m venv .venv && .venv/bin/python -m pip install -r Tools/requirements.txt
 numpy==2.5.4
