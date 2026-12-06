@@ -57,7 +57,7 @@ SYNC0 = 0xA5
 #  0x5B  x, y, z                       (older layout, no FSRs)
 #  0x5C  x, y, z, fsr D8, D9, D10      (kidney_guard)
 LAYOUTS = {0x5B: 3, 0x5C: 6}
-NOISE_BAND_G = 6.0                 # largest resting noise measured: 5.75 g
+NOISE_BAND_G = 10.0                # largest resting noise measured: 8.99 g
 BASELINE_TAU_S = 3.0               # how fast the resting value follows a tilt
 LEVEL_STEP_G = 0.3                 # drawn level moves only for a shift this big
 ACCEL_LOG_MIN_G = 1.0              # bottom of the log axis, rest draws here
