@@ -17,7 +17,9 @@ Arduino Serial Monitor first, only one program can open the port.
 
 A bare file name for -o is put in the repo's Logs folder, wherever the
 plotter is run from; a path with a folder in it (./impact.csv) is used as
-given.
+given. -o without a name records to a new file named with the start time,
+such as Logs/stream_2026-12-06_143012.csv. An existing file is never
+overwritten: impact.csv becomes impact_1.csv, then impact_2.csv, and so on.
 
 The CSV has the same columns as the board's flash log (the 'd' dump), so one
 script can read both, but each row is one streamed sample rather than a
@@ -36,6 +38,7 @@ script can read both, but each row is one streamed sample rather than a
 
 Usage:
     python3 Tools/plot_stream.py                  # auto-detect port
+    python3 Tools/plot_stream.py -o               # also record to Logs/stream_<time>.csv
     python3 Tools/plot_stream.py -o impact.csv    # also record to Logs/impact.csv
     python3 Tools/plot_stream.py -p /dev/cu.usbmodem1101 -w 5
     python3 Tools/plot_stream.py -r 100           # stream 100 samples/sec
@@ -60,6 +63,7 @@ Requires:  python3 -m pip install -r Tools/requirements.txt
 """
 import argparse
 import collections
+import datetime
 import glob
 import os
 import struct
@@ -545,6 +549,16 @@ class PixelScroll:
         return np.floor(self.px + 1e-6) * s_per_px
 
 
+def unused_path(path):
+    """path, or path with _1, _2, ... before its extension if it exists."""
+    base, ext = os.path.splitext(path)
+    n = 0
+    while os.path.exists(path):
+        n += 1
+        path = f"{base}_{n}{ext}"
+    return path
+
+
 def fsr_conductance(adc):
     """FSR conductance in 1/kohm from its reading, 0 at rest.
 
@@ -558,10 +572,13 @@ def fsr_conductance(adc):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("-p", "--port", help="serial port (default: auto-detect)")
-    parser.add_argument("-o", "--output",
+    parser.add_argument("-o", "--output", nargs="?", const="",
                         help="record every sample to this CSV, in the flash "
                              "log's columns; a bare file name goes in the "
-                             "repo's Logs folder")
+                             "repo's Logs folder, no name records to "
+                             "Logs/stream_<date>_<time>.csv, and an existing "
+                             "file gets _1, _2, ... added instead of being "
+                             "overwritten")
     parser.add_argument("-w", "--window", type=float, default=10.0,
                         help="seconds of history shown, adjusted so the "
                              "view scrolls a whole number of pixels per "
@@ -585,9 +602,14 @@ def main():
         parser.error("--noise-band can't be negative")
     if args.label_min < 0:
         parser.error("--label-min can't be negative")
+    if args.output == "":
+        stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        args.output = f"stream_{stamp}.csv"
     if args.output and not os.path.dirname(args.output):
         args.output = os.path.join(LOGS_DIR, args.output)
     if args.output:
+        os.makedirs(os.path.dirname(args.output), exist_ok=True)
+        args.output = unused_path(args.output)
         print(f"recording to {args.output}")
     # The board streams one of every N samples, so the rate is rounded to
     #  1000/N: -r 300 gives 333 samples/sec
