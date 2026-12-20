@@ -96,13 +96,12 @@ AXIS_NAMES = ("x", "y", "z")
 AXIS_COLORS = ("#e5534b", "#57ab5a", "#539bf5")
 FSR_COUNT = 3
 FSR_ADC_MAX = 4095                 # the reading at rest
-FSR_PULLUP_KOHM = 4.7
-FSR_MAX_CONDUCTANCE = 1.1          # top of the axis in 1/kohm: the hardest press
-                                   #  recorded, a reading of 663
+FSR_PULLUP_KOHM = 1.0
+FSR_MAX_CONDUCTANCE = 5.2          # top of the axis in 1/kohm, a reading of ~660
 FSR_NAMES = ("D8", "D9", "D10")
-# Press bands on the plot, at or below. Set from one held press at each level
-#  (medians 3136, 1645, 771), midway between them in FSR resistance. Plot only:
-#  the sketch's own "Heavy Squeeze" threshold is separate.
+# Press bands on the plot, at or below. Placeholders: set for the previous FSRs
+#  with a 4.7k pull-up, not yet for the FlexiForce A401 with 1k. Plot only: the
+#  sketch's own "Heavy Squeeze" threshold is separate.
 FSR_MEDIUM_ADC = 2450
 FSR_HEAVY_ADC = 1160
 LOGS_DIR = os.path.join(os.path.dirname(os.path.dirname(

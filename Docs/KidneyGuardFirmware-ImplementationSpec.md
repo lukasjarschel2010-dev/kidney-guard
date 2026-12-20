@@ -53,17 +53,17 @@ All logic is 3.3 V. No pins other than these are used.
 
 ## 3. FSR Wiring and Configuration
 
-Each FSR is the low side of a voltage divider with a 4.7 kΩ pull-up to 3.3 V. Its ADC pin reads about 4095 at rest and falls as the FSR is pressed, so the lowest reading is the hardest press.
+Each FSR is a Tekscan FlexiForce A401, the low side of a voltage divider with a 1 kΩ pull-up to 3.3 V. Its ADC pin reads about 4095 at rest and falls as the FSR is pressed, so the lowest reading is the hardest press.
 
 **Wiring**
 
 | FSR | XIAO pin | GPIO | Top of divider | Bottom of divider |
 | --- | --- | --- | --- | --- |
-| FSR 1 | D8 / A8 | GPIO7 | 4.7 kΩ to 3V3 | FSR to GND |
-| FSR 2 | D9 / A9 | GPIO8 | 4.7 kΩ to 3V3 | FSR to GND |
-| FSR 3 | D10 / A10 | GPIO9 | 4.7 kΩ to 3V3 | FSR to GND |
+| FSR 1 | D8 / A8 | GPIO7 | 1 kΩ to 3V3 | FSR to GND |
+| FSR 2 | D9 / A9 | GPIO8 | 1 kΩ to 3V3 | FSR to GND |
+| FSR 3 | D10 / A10 | GPIO9 | 1 kΩ to 3V3 | FSR to GND |
 
-The pin voltage is V = 3.3 V × R\_FSR ÷ (R\_FSR + 4.7 kΩ). With no pressure the FSR is near open circuit, so the pin sits near 3.3 V (count 4095). At R\_FSR = 4.7 kΩ it reads half scale.
+The pin voltage is V = 3.3 V × R\_FSR ÷ (R\_FSR + 1 kΩ). With no pressure the FSR is near open circuit, so the pin sits near 3.3 V (count 4095). At R\_FSR = 1 kΩ it reads half scale.
 
 **Configuration**
 
@@ -80,11 +80,11 @@ The pin voltage is V = 3.3 V × R\_FSR ÷ (R\_FSR + 4.7 kΩ). With no pressure t
 | FSR 2 (D9) | Lowest reading of each 10 ms window | Triggers at ≤ 2030 counts (`FSR_HEAVY_ADC`, "Heavy Squeeze") | Yes |
 | FSR 3 (D10) | Lowest reading of each 10 ms window | Triggers at ≤ 2030 counts (`FSR_HEAVY_ADC`, "Heavy Squeeze") | Yes |
 
-In the stream, each FSR sends its lowest reading of every decimation group, so a short press survives decimation. 2030 counts is about 1.64 V, an FSR resistance of about 4.6 kΩ.
+In the stream, each FSR sends its lowest reading of every decimation group, so a short press survives decimation. 2030 counts is about 1.64 V, an FSR resistance of about 980 Ω. This threshold was set for the previous FSRs with a 4.7 kΩ pull-up and is a placeholder until it is set again from A401 recordings.
 
 ### Choosing the pull-up resistor
 
-The best pull-up equals the FSR's resistance at the force of most interest. The current 4.7 kΩ already places the most sensitive point at the squeeze threshold (2030 counts, R\_FSR ≈ 4.6 kΩ).
+The best pull-up equals the FSR's resistance at the force of most interest. The 1 kΩ used here puts the most sensitive point at R\_FSR = 1 kΩ, for hard impacts.
 
 ![The FSR and pull-up form a voltage divider](images/firmware-pullup.svg)
 
@@ -107,19 +107,19 @@ For example, 30 kΩ at a light press and 300 Ω at the hardest press gives √(3
 | Force of most interest | Pull-up |
 | --- | --- |
 | Light touches | 10–22 kΩ |
-| Moderate squeezes (current threshold) | 4.7 kΩ |
-| Very hard presses | 1–2.2 kΩ |
+| Moderate squeezes | 4.7 kΩ |
+| Very hard presses (current: 1 kΩ) | 1–2.2 kΩ |
 
 **Practical limits on the ESP32-S3**
 
 - **High values (above about 20 kΩ):** the ADC's sample-and-hold sees a high source impedance, and the firmware reads three channels back to back. Readings get noisier and can carry over between channels. If a high value is used, add 10–100 nF from each ADC pin to ground.
-- **Low values (below about 1 kΩ):** current rises, up to 3.3 mA per FSR under a hard press at 1 kΩ. Low FSR resistances also push readings into the bottom of the ADC range.
+- **Low values (below about 1 kΩ):** current rises, up to 3.3 mA per FSR under a hard press at 1 kΩ. The A401 data sheet recommends at most 2.5 mA, which 1 kΩ exceeds once R\_FSR falls below about 320 Ω (about 990 counts). Low FSR resistances also push readings into the bottom of the ADC range.
 - **ADC ends:** the ESP32-S3 ADC is least accurate near 0 and 4095. Aim for the forces of interest to read roughly 300–3700 counts.
 
-**Measuring the FSR.** With the existing 4.7 kΩ pull-up, stream the FSRs, press at the lightest and hardest levels of interest, and convert each reading:
+**Measuring the FSR.** With the existing 1 kΩ pull-up, stream the FSRs, press at the lightest and hardest levels of interest, and convert each reading:
 
 ```latex
-R_{FSR} = 4.7\,\text{k}\Omega \times \frac{count}{4095 - count}
+R_{FSR} = 1\,\text{k}\Omega \times \frac{count}{4095 - count}
 ```
 
 Then apply the geometric-mean formula above.

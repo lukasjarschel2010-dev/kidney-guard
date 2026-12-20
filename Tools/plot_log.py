@@ -12,20 +12,17 @@ on one time axis, in seconds from the first row:
     The CSV itself stays raw; --noise-band 0 draws it unchanged
     the FSRs in raw ADC counts, 0-4095 drawn top to bottom so a harder
     press (a lower count) goes up, with the
-    2030-count trigger dotted and approximate force in newtons on the
-    right axis
+    2030-count trigger dotted and conductance, or force once calibrated,
+    on the right axis
 
-The counts are what the board measured. The newtons are approximate: each
-count is turned into the FSR's resistance
-(4.7 kohm pull-up to 3.3 V, so R = 4.7k * adc / (4095 - adc)), then into
-force from the typical resistance-vs-force curve for the FSRs used, Interlink
-FSR 406s, in the FSR 400
-Series data sheet (P/N 94-00027 Rev. E, page 3), read off the graph by eye.
-The data sheet says the curve is for reference only and depends on the
-actuation mechanics and sensor geometry; part-to-part spread is +/-6%, and
-the ESP32 ADC itself is not perfectly linear. The curve ends at 2 kg
-(~20 N, the data sheet's sensitivity range), marked by a dotted line:
-harder presses, above it, extrapolate along the curve's last segment. Counts above the curve's start (~0.3 N) count as 0 N.
+The counts are what the board measured. Each is turned into the conductance of
+the FSR, a FlexiForce A401 with a 1 kohm pull-up to 3.3 V:
+(4095 - adc) / (1 kohm * adc), in mS, which is roughly proportional to force.
+The right axis shows mS until FSR_N_PER_MS is set from a calibration of the
+sensors as mounted, then approximate newtons. The A401 data sheet (Rev J) says
+its own graph should not be used for calibration. A dotted line marks its
+maximum recommended sensor current, 2.5 mA: harder presses, above it, exceed it.
+Recordings made with the earlier 4.7 kohm pull-up get the wrong right axis.
 
 Usage:
     python3 Tools/plot_log.py Logs/impact.csv               # Logs/impact.png
@@ -36,7 +33,6 @@ Requires:  python3 -m pip install -r Tools/requirements.txt
 """
 import argparse
 import csv
-import math
 import os
 
 import numpy as np
@@ -51,49 +47,29 @@ GATE_CHUNK_ROWS = 10        # rows per NoiseGate.apply(), like a stream packet
 IMPACT_THRESHOLD_G = 50     # IMPACT_THRESHOLD_G in the sketch
 FSR_HEAVY_ADC = 2030        # FSR_HEAVY_ADC in the sketch, at or below
 COLORS = ("#257de0", "#f47230", "#00b894")
-# Forces labelled on the FSR panel's right axis, where they fit
-FSR_AXIS_NEWTONS = (0.5, 1, 2, 5, 10, 20, 30, 50, 75, 100, 150)
+# Values labelled on the FSR panel's right axis, where they fit
+FSR_AXIS_NEWTONS = (10, 20, 50, 100, 200, 500, 1000, 2000, 5000)
+FSR_AXIS_MS = (0.1, 0.2, 0.5, 1, 2, 5, 10, 20)
 FSR_AXIS_MIN_GAP = 250      # counts between labels, so they don't overlap
 LEFT_AXIS_PX = 70           # fixed axis widths keep the panels' time axes
 RIGHT_AXIS_PX = 60          #  lined up
 FSR_ADC_MAX = 4095          # the reading at rest
-FSR_PULLUP_OHM = 4700
-G_TO_N = 9.80665 / 1000
-# FSR 400 series typical curve (data sheet page 3), (grams, ohms), read off
-#  the log-log graph. The curve starts at ~26 g, where it rises steeply.
-FSR_CURVE = ((28, 77000), (50, 30000), (100, 15300), (200, 8900),
-             (400, 5000), (1000, 2620), (2000, 1510))
-FSR_CURVE_MAX_N = FSR_CURVE[-1][0] * G_TO_N
+FSR_PULLUP_KOHM = 1.0
+FSR_SUPPLY_V = 3.3
+FSR_MAX_MA = 2.5            # A401 data sheet's max recommended current
+# Newtons per mS, from calibrating the A401s as mounted. None: not calibrated
+FSR_N_PER_MS = None
 
 
-def fsr_newtons(adc):
-    """Approximate force for one FSR reading, see the module docstring."""
-    if adc >= FSR_ADC_MAX:
-        return 0.0
-    ohms = FSR_PULLUP_OHM * adc / (FSR_ADC_MAX - adc)
-    if ohms >= FSR_CURVE[0][1]:
-        return 0.0  # below the curve's start
-    # Interpolate log(grams) against log(ohms); past the last point, keep
-    #  the last segment's slope
-    for (g0, r0), (g1, r1) in zip(FSR_CURVE, FSR_CURVE[1:]):
-        if ohms >= r1:
-            break
-    frac = math.log(ohms / r0) / math.log(r1 / r0)
-    grams = math.exp(math.log(g0) + frac * math.log(g1 / g0))
-    return grams * G_TO_N
+def fsr_conductance(adc):
+    """FSR conductance in mS from its reading, 0 at rest."""
+    adc = max(adc, 1)  # 0 would mean no resistance at all
+    return (FSR_ADC_MAX - adc) / (FSR_PULLUP_KOHM * adc)
 
 
-def fsr_count_for(newtons):
-    """The count that fsr_newtons() turns into this force (it falls as the
-    count rises), found by bisection."""
-    lo, hi = 0.0, float(FSR_ADC_MAX)
-    for _ in range(40):
-        mid = (lo + hi) / 2
-        if fsr_newtons(mid) > newtons:
-            lo = mid
-        else:
-            hi = mid
-    return (lo + hi) / 2
+def fsr_count_for(conductance):
+    """The count that fsr_conductance() turns into this many mS."""
+    return FSR_ADC_MAX / (1 + FSR_PULLUP_KOHM * conductance)
 
 
 def main():
@@ -163,28 +139,33 @@ def main():
     for key, color in zip(("fsr_d8_adc", "fsr_d9_adc", "fsr_d10_adc"), COLORS):
         fsr.plot(t, [int(r[key]) for r in rows], pen=pg.mkPen(color, width=2),
                  name=key.split("_")[1].upper())
+    # What the right axis shows, and its value per mS
+    unit, per_ms, axis_values = (
+        ("N", FSR_N_PER_MS, FSR_AXIS_NEWTONS) if FSR_N_PER_MS
+        else ("mS", 1.0, FSR_AXIS_MS))
     fsr.addItem(pg.InfiniteLine(
         FSR_HEAVY_ADC, angle=0, pen=dotted(),
         label=(f"heavy squeeze trigger ≤{FSR_HEAVY_ADC} "
-               f"(≈{fsr_newtons(FSR_HEAVY_ADC):.1f} N)"),
+               f"(≈{fsr_conductance(FSR_HEAVY_ADC) * per_ms:.3g} {unit})"),
         labelOpts={"position": 0.85, "color": "#666"}))
     fsr.addItem(pg.InfiniteLine(
-        fsr_count_for(FSR_CURVE_MAX_N), angle=0, pen=dotted(),
-        label=(f"≈{FSR_CURVE_MAX_N:.0f} N, end of data sheet curve: "
-               "newtons above this are extrapolated"),
+        FSR_ADC_MAX * (1 - FSR_MAX_MA * FSR_PULLUP_KOHM / FSR_SUPPLY_V),
+        angle=0, pen=dotted(),
+        label=f"{FSR_MAX_MA:g} mA, A401 max recommended current",
         labelOpts={"position": 0.75, "color": "#666"}))
     fsr.setYRange(0, 4200)
     fsr.invertY(True)  # low counts, hard presses, at the top
     fsr.setLabel("left", "FSR ADC (0–4095, up = harder)")
-    # Approximate force on the right, at the count that converts to it
+    # Force or conductance on the right, at the count that converts to it
     ticks = [(float(FSR_ADC_MAX), "0")]
-    for newtons in FSR_AXIS_NEWTONS:
-        count = fsr_count_for(newtons)
+    for value in axis_values:
+        count = fsr_count_for(value / per_ms)
         if ticks[-1][0] - count >= FSR_AXIS_MIN_GAP:
-            ticks.append((count, f"{newtons:g}"))
+            ticks.append((count, f"{value:g}"))
     fsr.showAxis("right")
     fsr.getAxis("right").setTicks([ticks, []])
-    fsr.setLabel("right", "force (N), approx.")
+    fsr.setLabel("right", "force (N), approx." if FSR_N_PER_MS
+                 else "conductance (mS), uncalibrated")
     fsr.showGrid(y=True, alpha=0.15)
 
     fsr.setLabel("bottom", "seconds from first row")
