@@ -20,6 +20,7 @@ plotter is run from; a path with a folder in it (./impact.csv) is used as
 given. -o without a name records to a new file named with the start time,
 such as Logs/stream_2026-12-06_143012.csv. An existing file is never
 overwritten: impact.csv becomes impact_1.csv, then impact_2.csv, and so on.
+-n does the same as -o, but takes the file name without .csv.
 
 The CSV has the same columns as the board's flash log (the 'd' dump), so one
 script can read both, but each row is one streamed sample rather than a
@@ -40,6 +41,7 @@ Usage:
     python3 Tools/plot_stream.py                  # auto-detect port
     python3 Tools/plot_stream.py -o               # also record to Logs/stream_<time>.csv
     python3 Tools/plot_stream.py -o impact.csv    # also record to Logs/impact.csv
+    python3 Tools/plot_stream.py -n impact        # the same, without typing .csv
     python3 Tools/plot_stream.py -p /dev/cu.usbmodem1101 -w 5
     python3 Tools/plot_stream.py -r 100           # stream 100 samples/sec
 
@@ -571,13 +573,17 @@ def fsr_conductance(adc):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("-p", "--port", help="serial port (default: auto-detect)")
-    parser.add_argument("-o", "--output", nargs="?", const="",
+    record = parser.add_mutually_exclusive_group()
+    record.add_argument("-o", "--output", nargs="?", const="",
                         help="record every sample to this CSV, in the flash "
                              "log's columns; a bare file name goes in the "
                              "repo's Logs folder, no name records to "
                              "Logs/stream_<date>_<time>.csv, and an existing "
                              "file gets _1, _2, ... added instead of being "
                              "overwritten")
+    record.add_argument("-n", "--name",
+                        help="like -o, but with the file name given without "
+                             ".csv: -n impact records to Logs/impact.csv")
     parser.add_argument("-w", "--window", type=float, default=10.0,
                         help="seconds of history shown, adjusted so the "
                              "view scrolls a whole number of pixels per "
@@ -601,6 +607,11 @@ def main():
         parser.error("--noise-band can't be negative")
     if args.label_min < 0:
         parser.error("--label-min can't be negative")
+    if args.name is not None:
+        name = args.name.removesuffix(".csv")
+        if not os.path.basename(name):
+            parser.error("-n needs a file name")
+        args.output = name + ".csv"
     if args.output == "":
         stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H%M%S")
         args.output = f"stream_{stamp}.csv"
