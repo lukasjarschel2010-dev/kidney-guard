@@ -61,7 +61,10 @@ REST_MS = (500.0, 20.0)     # rest is the median from/to this long before a hit
 MIN_REST_ROWS = 50
 MAX_CONTACT_MS = 100.0      # longer is a push, not a hit
 MAX_NEGATIVE_SHARE = 0.05   # of the drop's energy, that noise can put "kept" at
-MAX_STEP_MS = 1.5           # a longer step between rows means missing samples
+# A step between rows this much longer than usual means missing samples. The
+#  plotter spreads each packet's 10 samples evenly, so one lost sample makes
+#  all 10 steps 10% longer rather than one step twice as long.
+MAX_STEP_RATIO = 1.05
 ACCEL_LIMIT_G = 390.0       # the sensor's range is +/-400 g
 MIN_COUNT = 300             # lower counts are too coarse, and the ADC nonlinear
 MAX_FSR_SHARE = 0.6         # of the impulse, 1/3 each when centred
@@ -171,7 +174,7 @@ def analyse(t, accel_g, counts, n_per_ms, args):
         if share.max() > MAX_FSR_SHARE:
             warnings.append(f"{('D8', 'D9', 'D10')[share.argmax()]} takes "
                             f"{share.max():.0%} of the force: off-centre hit?")
-        if np.diff(tt).max() * 1000 > MAX_STEP_MS:
+        if np.diff(tt).max() > MAX_STEP_RATIO * np.median(np.diff(t)):
             warnings.append("samples are missing during the hit")
         drops.append({
             "at": tt[0] - t[0], "into": energy[k], "kept": energy[-1],
