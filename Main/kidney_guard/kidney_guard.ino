@@ -32,7 +32,7 @@ const int INT1_PIN = D0;
 const unsigned long IMPACT_REARM_MS = 20;
 
 // FSR voltage dividers on D8, D9, D10 (GPIO7-9, analog A8-A10), each with
-//  a 1k pull-up to 3.3V and the FSR (FlexiForce A401) to GND, so a reading
+//  a 2.2k pull-up to 3.3V and the FSR (FlexiForce A401) to GND, so a reading
 //  is ~4095 at rest and falls as the FSR is pressed. All three are streamed;
 //  the log and the "Heavy Squeeze" check use all three too.
 const int FSR_COUNT = 3;
@@ -291,7 +291,7 @@ const unsigned long DIAG_INTERVAL_MS = 1000;    // diagnostics, 1 print/sec
 
 // A window triggers if IMPACT_THRESHOLD_G or this is reached
 //  Placeholder: 2030 was set for the previous FSRs with a 4.7k pull-up. With
-//  1k it is an FSR resistance of ~980 ohm; set it again from A401 recordings.
+//  2.2k it is an FSR resistance of ~2.2k; set it again from A401 recordings.
 const int FSR_HEAVY_ADC = 2030;              // "Heavy Squeeze", at or below
 
 // Event capture: a triggered window is logged together with the windows

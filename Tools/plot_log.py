@@ -16,13 +16,15 @@ on one time axis, in seconds from the first row:
     on the right axis
 
 The counts are what the board measured. Each is turned into the conductance of
-the FSR, a FlexiForce A401 with a 1 kohm pull-up to 3.3 V:
-(4095 - adc) / (1 kohm * adc), in mS, which is roughly proportional to force.
+the FSR, a FlexiForce A401 with a 2.2 kohm pull-up to 3.3 V:
+(4095 - adc) / (2.2 kohm * adc), in mS, which is roughly proportional to force.
 The right axis shows mS until FSR_N_PER_MS is set from a calibration of the
 sensors as mounted, then approximate newtons. The A401 data sheet (Rev J) says
-its own graph should not be used for calibration. A dotted line marks its
-maximum recommended sensor current, 2.5 mA: harder presses, above it, exceed it.
-Recordings made with the earlier 4.7 kohm pull-up get the wrong right axis.
+its own graph should not be used for calibration. Its maximum recommended
+sensor current, 2.5 mA, is out of reach with 2.2 kohm (1.5 mA at most); with a
+pull-up small enough to reach it, a dotted line marks it.
+Recordings made with the earlier 4.7 or 1 kohm pull-ups get the wrong right
+axis.
 
 Usage:
     python3 Tools/plot_log.py Logs/impact.csv               # Logs/impact.png
@@ -54,7 +56,7 @@ FSR_AXIS_MIN_GAP = 250      # counts between labels, so they don't overlap
 LEFT_AXIS_PX = 70           # fixed axis widths keep the panels' time axes
 RIGHT_AXIS_PX = 60          #  lined up
 FSR_ADC_MAX = 4095          # the reading at rest
-FSR_PULLUP_KOHM = 1.0
+FSR_PULLUP_KOHM = 2.2
 FSR_SUPPLY_V = 3.3
 FSR_MAX_MA = 2.5            # A401 data sheet's max recommended current
 # Newtons per mS, from calibrating the A401s as mounted. None: not calibrated
@@ -148,11 +150,13 @@ def main():
         label=(f"heavy squeeze trigger ≤{FSR_HEAVY_ADC} "
                f"(≈{fsr_conductance(FSR_HEAVY_ADC) * per_ms:.3g} {unit})"),
         labelOpts={"position": 0.85, "color": "#666"}))
-    fsr.addItem(pg.InfiniteLine(
-        FSR_ADC_MAX * (1 - FSR_MAX_MA * FSR_PULLUP_KOHM / FSR_SUPPLY_V),
-        angle=0, pen=dotted(),
-        label=f"{FSR_MAX_MA:g} mA, A401 max recommended current",
-        labelOpts={"position": 0.75, "color": "#666"}))
+    max_ma_count = FSR_ADC_MAX * (
+        1 - FSR_MAX_MA * FSR_PULLUP_KOHM / FSR_SUPPLY_V)
+    if max_ma_count > 0:  # else the pull-up keeps the current below it
+        fsr.addItem(pg.InfiniteLine(
+            max_ma_count, angle=0, pen=dotted(),
+            label=f"{FSR_MAX_MA:g} mA, A401 max recommended current",
+            labelOpts={"position": 0.75, "color": "#666"}))
     fsr.setYRange(0, 4200)
     fsr.invertY(True)  # low counts, hard presses, at the top
     fsr.setLabel("left", "FSR ADC (0–4095, up = harder)")
