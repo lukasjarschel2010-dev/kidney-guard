@@ -19,9 +19,9 @@ This spec covers the firmware running on the ESP32-S3 and the wiring it expects.
 
 ## 2. ESP32-S3 Overview
 
-The processor is a Seeed Studio XIAO ESP32-S3. It powers both sensors from its 3V3 pin, talks to the accelerometer over I2C, and reads the FSRs on three ADC pins.
+The processor is a Seeed Studio XIAO ESP32-S3 Plus. It powers both sensors from its 3V3 pin, talks to the accelerometer over I2C, and reads the FSRs on three ADC pins.
 
-![Wiring of the XIAO ESP32-S3, accelerometer and FSRs](images/firmware-wiring.svg)
+![Wiring of the XIAO ESP32-S3 Plus, accelerometer and FSRs](images/firmware-wiring.svg)
 
 **ESP32-S3 resources the firmware uses**
 
@@ -33,7 +33,7 @@ The processor is a Seeed Studio XIAO ESP32-S3. It powers both sensors from its 3
 | GPIO input | Accelerometer INT1 on D0 |
 | ADC, 12-bit (0–4095) | FSR 1–3 on D8, D9, D10 |
 | Native USB CDC, 115200 baud | Text output, log dump, binary stream, commands |
-| Flash, LittleFS | Event log on the "spiffs" partition, about 5.9 MB, set by `Main/kidney_guard/partitions.csv` (needs Tools → Flash Size: 8MB) |
+| Flash, LittleFS | Event log on the "spiffs" partition, about 13.9 MB, set by `Main/kidney_guard/partitions.csv` (needs the 16 MB flash of the Plus; select Tools → Board: XIAO_ESP32S3_PLUS) |
 | NVS (`Preferences`) | Boot counter, namespace `kidney_guard`, key `boot` |
 
 **Pin map**
