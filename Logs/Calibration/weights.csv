@@ -1,0 +1,7 @@
+person,weight_lb,weight_kg,force_n,file
+Stefan,164,74.4,730,weight-test-stefan-164.csv
+Stathis,180,81.6,801,weight-test-stathis-180.csv
+Little Alan,184,83.5,818,weight-test-little-alan-184.csv
+Kleoni,195,88.5,867,weight-test-kleoni-195.csv
+Big Alan,340,154.2,1512,weight-test-big-alan-340.csv
+Lukas,,,,weight-test-lukas.csv
