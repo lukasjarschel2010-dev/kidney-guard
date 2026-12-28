@@ -5,3 +5,4 @@ Logs/Temp/
 __pycache__/
 .venv/
 
+Tools/__pycache__/
