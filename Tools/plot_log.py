@@ -10,21 +10,17 @@ on one time axis, in seconds from the first row:
     (default 10 g) of an axis's resting value draw as that value, the rest
     at their true value, and combined is worked out from what is drawn.
     The CSV itself stays raw; --noise-band 0 draws it unchanged
-    the FSRs in raw ADC counts, 0-4095 drawn top to bottom so a harder
-    press (a lower count) goes up, with the
-    2030-count trigger dotted and conductance, or force once calibrated,
-    on the right axis
+    the force on each FSR in newtons, approximate, with the 2030-count
+    trigger dotted in each sensor's color
 
-The counts are what the board measured. Each is turned into the conductance of
-the FSR, a FlexiForce A401 with a 2.2 kohm pull-up to 3.3 V:
-(4095 - adc) / (2.2 kohm * adc), in mS, which is roughly proportional to force.
-The right axis shows mS until FSR_N_PER_MS is set from a calibration of the
-sensors as mounted, then approximate newtons. The A401 data sheet (Rev J) says
-its own graph should not be used for calibration. Its maximum recommended
-sensor current, 2.5 mA, is out of reach with 2.2 kohm (1.5 mA at most); with a
-pull-up small enough to reach it, a dotted line marks it.
-Recordings made with the earlier 4.7 or 1 kohm pull-ups get the wrong right
-axis.
+The board measures counts. Each is turned into the conductance of the FSR, a
+FlexiForce A401 with a 2.2 kohm pull-up to 3.3 V:
+(4095 - adc) / (2.2 kohm * adc), in mS, which is roughly proportional to force,
+and then into newtons with that sensor's FSR_N_PER_MS. The A401's maximum
+recommended sensor current, 2.5 mA, is out of reach with 2.2 kohm (1.5 mA at
+most); with a pull-up small enough to reach it, dotted lines mark it.
+Recordings made with the earlier 4.7 or 1 kohm pull-ups get the wrong
+forces.
 
 Usage:
     python3 Tools/plot_log.py Logs/impact.csv               # Logs/impact.png
@@ -49,29 +45,26 @@ GATE_CHUNK_ROWS = 10        # rows per NoiseGate.apply(), like a stream packet
 IMPACT_THRESHOLD_G = 50     # IMPACT_THRESHOLD_G in the sketch
 FSR_HEAVY_ADC = 2030        # FSR_HEAVY_ADC in the sketch, at or below
 COLORS = ("#257de0", "#f47230", "#00b894")
-# Values labelled on the FSR panel's right axis, where they fit
-FSR_AXIS_NEWTONS = (10, 20, 50, 100, 200, 500, 1000, 2000, 5000)
-FSR_AXIS_MS = (0.1, 0.2, 0.5, 1, 2, 5, 10, 20)
-FSR_AXIS_MIN_GAP = 250      # counts between labels, so they don't overlap
-LEFT_AXIS_PX = 70           # fixed axis widths keep the panels' time axes
-RIGHT_AXIS_PX = 60          #  lined up
+LEFT_AXIS_PX = 70           # fixed, keeps the panels' time axes lined up
 FSR_ADC_MAX = 4095          # the reading at rest
 FSR_PULLUP_KOHM = 2.2
 FSR_SUPPLY_V = 3.3
 FSR_MAX_MA = 2.5            # A401 data sheet's max recommended current
-# Newtons per mS, from calibrating the A401s as mounted. None: not calibrated
-FSR_N_PER_MS = None
+# Newtons per mS for D8, D9 and D10. D8 and D10 are from people of known weight
+#  balancing on one sensor at a time, see Logs/Calibration/CALIBRATION.md for
+#  the data, limits and how to redo it: least squares through
+#  zero of body weight against the peak conductance, a 21 ms running median to
+#  drop single-sample glitches. Big Alan is left out. Rough: the people fitted
+#  are up to 16% (D8) and 11% (D10) off, all weigh 730-867 N, and forces beyond
+#  that are extrapolated. D9's sensor was replaced after those tests and the new
+#  one is not calibrated, so it gets the average of the other two.
+FSR_N_PER_MS = (3000, 3450, 3900)
 
 
 def fsr_conductance(adc):
     """FSR conductance in mS from its reading, 0 at rest."""
     adc = max(adc, 1)  # 0 would mean no resistance at all
     return (FSR_ADC_MAX - adc) / (FSR_PULLUP_KOHM * adc)
-
-
-def fsr_count_for(conductance):
-    """The count that fsr_conductance() turns into this many mS."""
-    return FSR_ADC_MAX / (1 + FSR_PULLUP_KOHM * conductance)
 
 
 def main():
@@ -138,48 +131,29 @@ def main():
     fsr = w.addPlot(row=2, col=0)
     fsr.addLegend(offset=(10, 5), colCount=3)
     fsr.setXLink(accel)
-    for key, color in zip(("fsr_d8_adc", "fsr_d9_adc", "fsr_d10_adc"), COLORS):
-        fsr.plot(t, [int(r[key]) for r in rows], pen=pg.mkPen(color, width=2),
-                 name=key.split("_")[1].upper())
-    # What the right axis shows, and its value per mS
-    unit, per_ms, axis_values = (
-        ("N", FSR_N_PER_MS, FSR_AXIS_NEWTONS) if FSR_N_PER_MS
-        else ("mS", 1.0, FSR_AXIS_MS))
-    fsr.addItem(pg.InfiniteLine(
-        FSR_HEAVY_ADC, angle=0, pen=dotted(),
-        label=(f"heavy squeeze trigger ≤{FSR_HEAVY_ADC} "
-               f"(≈{fsr_conductance(FSR_HEAVY_ADC) * per_ms:.3g} {unit})"),
-        labelOpts={"position": 0.85, "color": "#666"}))
+    limits = [(FSR_HEAVY_ADC, f"trigger ≤{FSR_HEAVY_ADC}")]
     max_ma_count = FSR_ADC_MAX * (
         1 - FSR_MAX_MA * FSR_PULLUP_KOHM / FSR_SUPPLY_V)
     if max_ma_count > 0:  # else the pull-up keeps the current below it
-        fsr.addItem(pg.InfiniteLine(
-            max_ma_count, angle=0, pen=dotted(),
-            label=f"{FSR_MAX_MA:g} mA, A401 max recommended current",
-            labelOpts={"position": 0.75, "color": "#666"}))
-    fsr.setYRange(0, 4200)
-    fsr.invertY(True)  # low counts, hard presses, at the top
-    fsr.setLabel("left", "FSR ADC (0–4095, up = harder)")
-    # Force or conductance on the right, at the count that converts to it
-    ticks = [(float(FSR_ADC_MAX), "0")]
-    for value in axis_values:
-        count = fsr_count_for(value / per_ms)
-        if ticks[-1][0] - count >= FSR_AXIS_MIN_GAP:
-            ticks.append((count, f"{value:g}"))
-    fsr.showAxis("right")
-    fsr.getAxis("right").setTicks([ticks, []])
-    fsr.setLabel("right", "force (N), approx." if FSR_N_PER_MS
-                 else "conductance (mS), uncalibrated")
+        limits.append((max_ma_count, f"{FSR_MAX_MA:g} mA, A401 max"))
+    for name, n_per_ms, color in zip(("D8", "D9", "D10"), FSR_N_PER_MS, COLORS):
+        fsr.plot(t, [fsr_conductance(int(r[f"fsr_{name.lower()}_adc"]))
+                     * n_per_ms for r in rows],
+                 pen=pg.mkPen(color, width=2), name=name)
+        for count, label in limits:
+            newtons = fsr_conductance(count) * n_per_ms
+            fsr.addItem(pg.InfiniteLine(
+                newtons, angle=0,
+                pen=pg.mkPen(color, width=1, style=QtCore.Qt.PenStyle.DotLine),
+                label=f"{name} {label} (≈{newtons:.0f} N)",
+                labelOpts={"position": 0.85, "color": color}))
+    fsr.setLabel("left", "force (N), approx.")
     fsr.showGrid(y=True, alpha=0.15)
 
     fsr.setLabel("bottom", "seconds from first row")
     accel.setMaximumHeight(370)  # about half each, the FSR panel takes the rest
     for plot in (accel, fsr):
         plot.getAxis("left").setWidth(LEFT_AXIS_PX)
-        if plot is not fsr:
-            plot.showAxis("right")
-            plot.getAxis("right").setTicks([[], []])  # spacer only
-        plot.getAxis("right").setWidth(RIGHT_AXIS_PX)
 
     w.show()
     app.processEvents()

@@ -25,8 +25,8 @@ energy the gel gives back while it springs up is taken off; it is the rougher
 of the two. Only the first hit of each drop is used; the bounces after it give
 the rebound speed.
 
-Forces need the A401 calibration, in newtons per mS of conductance: either
-FSR_N_PER_MS in plot_log.py or --n-per-ms here, as one value or one each for
+Forces use the A401 calibration, in newtons per mS of conductance:
+FSR_N_PER_MS in plot_log.py, or --n-per-ms here as one value or one each for
 D8, D9 and D10. Results are only as good as that calibration.
 
 Each drop is checked, and what looks wrong is printed below it:
@@ -39,7 +39,7 @@ Each drop is checked, and what looks wrong is printed below it:
 
 Usage:
     python3 Tools/gel_energy.py Logs/steel4kg_guard_50cm.csv --height-cm 50 \\
-        --plate-kg 0.2 --n-per-ms 480 510 495
+        --plate-kg 0.2
 
 Needs full-rate recordings (no -r), not the board's flash log, whose rows are
 10 ms windows. Requires:  python3 -m pip install -r Tools/requirements.txt
@@ -212,10 +212,7 @@ def main():
             parser.error(f"--{name.replace('_', '-')} must be above 0")
     if args.plate_kg < 0:
         parser.error("--plate-kg can't be negative")
-    n_per_ms = args.n_per_ms or ([FSR_N_PER_MS] if FSR_N_PER_MS else None)
-    if not n_per_ms:
-        parser.error("the A401s aren't calibrated: give --n-per-ms, or set "
-                     "FSR_N_PER_MS in plot_log.py")
+    n_per_ms = args.n_per_ms or FSR_N_PER_MS
     if len(n_per_ms) not in (1, len(FSR_KEYS)) or min(n_per_ms) <= 0:
         parser.error("--n-per-ms takes one or three values above 0")
 
