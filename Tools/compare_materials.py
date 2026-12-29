@@ -20,6 +20,7 @@ reads too low. The hit length and the scaled force come from that same drop.
     scaled force           ball's momentum / hit length: an estimate of the
                            whole hit's peak, not just the part on the sensor.
                            Leaves out the rebound, so real forces are higher.
+                           See Docs/ScaledPeakForce.md.
 
 The bounces after a drop don't count as drops. FSR forces use FSR_N_PER_MS from
 plot_log.py, see Logs/Calibration/CALIBRATION.md for its limits.
