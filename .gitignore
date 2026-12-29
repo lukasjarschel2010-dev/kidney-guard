@@ -1,6 +1,6 @@
 .DS_Store
 kidney_log.csv
-Logs/
+Logs/Temp/
 
 __pycache__/
 .venv/
